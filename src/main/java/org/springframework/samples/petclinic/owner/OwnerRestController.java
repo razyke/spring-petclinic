@@ -59,7 +59,12 @@ class OwnerRestController {
 	public ResponseEntity<Owner> getOwner(@PathVariable("ownerId") Integer ownerId) {
 		logger.debug("Received request to fetch owner with id: {}", ownerId);
 		validateOwnerId(ownerId);
-		return ResponseEntity.ok(findOwnerOrThrow(ownerId));
+		Owner owner = this.owners.findAll()
+			.stream()
+			.filter(candidate -> ownerId.equals(candidate.getId()))
+			.findFirst()
+			.orElseThrow(() -> new IllegalArgumentException(ERROR_PREFIX + "Owner not found with id: " + ownerId));
+		return ResponseEntity.ok(owner);
 	}
 
 	@PutMapping("/{ownerId}")

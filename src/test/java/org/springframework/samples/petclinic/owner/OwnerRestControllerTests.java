@@ -26,6 +26,7 @@ import org.springframework.test.context.aot.DisabledInAotMode;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -79,6 +80,7 @@ class OwnerRestControllerTests {
 			int id = invocation.getArgument(0);
 			return id == TEST_OWNER_ID ? Optional.of(george()) : Optional.empty();
 		});
+		given(this.owners.findAll()).willReturn(List.of(george()));
 		given(this.owners.save(any(Owner.class))).willAnswer(invocation -> invocation.getArgument(0));
 	}
 

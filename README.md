@@ -140,6 +140,120 @@ The following items should be installed in your system:
 
     Visit [http://localhost:8080](http://localhost:8080) in your browser.
 
+## Performance profiling
+
+Timings taken against the default sample data are not meaningful — it is a handful of rows, and
+everything looks fast. The `demo-data` profile loads a larger synthetic dataset on top of it,
+purely through SQL, so that behaviour which only shows up at volume becomes measurable.
+
+### Starting the application for profiling
+
+```bash
+./mvnw spring-boot:run -Dspring-boot.run.profiles=demo-data \
+  -Dspring-boot.run.jvmArguments="-Xmx8g" \
+  -Dspring-boot.run.optimizedLaunch=false
+```
+
+`optimizedLaunch=false` matters: by default the Spring Boot Maven plugin adds
+`-XX:TieredStopAtLevel=1`, which stops the JIT at C1. Everything then runs unoptimized, timings
+are inflated, and a profile will show methods as hot that would otherwise have been inlined
+away. Running from IntelliJ IDEA does not add the flag, so the IDE run configuration needs no
+equivalent switch.
+
+Seeding takes a couple of seconds; startup lands at roughly three.
+
+### Taking a recording
+
+JFR can attach to a JVM that is already running, so the data seeding never lands in the
+recording. Find the process:
+
+```bash
+jcmd -l | grep PetClinicApplication          # or: jps -l
+PID=$(pgrep -f PetClinicApplication | head -1)
+```
+
+**Warm the endpoints you care about before starting the recording** — three or four calls is
+enough. A recording that begins on the very first request is dominated by class loading and
+interpreted frames, and the resulting profile is misleading.
+
+```bash
+jcmd $PID JFR.start name=demo settings=profile
+# ... exercise the application ...
+jcmd $PID JFR.dump name=demo filename=/tmp/demo.jfr
+jcmd $PID JFR.stop name=demo
+```
+
+`settings=profile` rather than the default: the default profile samples less often and limits
+allocation events. Use `jcmd $PID JFR.check` to list active recordings. A recording of a few
+seconds of real work comes out around 700 KB and holds on the order of a thousand execution
+samples, which is plenty to attribute a hotspot.
+
+Useful for a quick sanity check while the application is up:
+
+```bash
+jcmd $PID GC.heap_info
+```
+
+### Reading a recording
+
+This project targets **JDK 17**, where the `jfr` tool has `summary` and `print` but not
+`view` (added in JDK 21). Neither aggregates — `jfr print` emits every sample individually —
+so aggregation is done with shell pipelines.
+
+```bash
+jfr summary /tmp/demo.jfr
+```
+
+`jdk.ExecutionSample` is the primary signal, `jdk.ObjectAllocationSample` corroborates it.
+
+Hot methods by top frame:
+
+```bash
+jfr print --events ExecutionSample --stack-depth 1 /tmp/demo.jfr \
+  | grep -E "^\s+[a-z]+\..*line:" | sed 's/ line:.*//;s/^[[:space:]]*//' \
+  | sort | uniq -c | sort -rn | head -12
+```
+
+Application frames anywhere in the stack:
+
+```bash
+jfr print --events ExecutionSample --stack-depth 64 /tmp/demo.jfr \
+  | grep petclinic | sed 's/ line:.*//;s/^[[:space:]]*//' \
+  | sort | uniq -c | sort -rn | head
+```
+
+Run both. The top frame is nearly always library or framework code, because that is where the
+time is literally spent; the second command is the one that attributes the cost to the
+application's own code. That frame often sits tens of frames below the hot one, and the chain
+between them is the causal story. To read that chain, print one full stack for the hot method:
+
+```bash
+jfr print --events ExecutionSample --stack-depth 64 /tmp/demo.jfr \
+  | sed -n '/SomeHotMethod/,/^  }/p' | head -50
+```
+
+### Timing an endpoint
+
+```bash
+URL=http://localhost:8080/<path-under-test>
+for i in 1 2 3 4 5; do
+  curl -s -o /dev/null --max-time 300 \
+    -w "#$i -> HTTP %{http_code} in %{time_total}s\n" "$URL"
+done
+```
+
+Discard the first response — it carries one-time initialization. When comparing a change, take
+both measurements warm and on the same dataset, and report the observed range rather than the
+best sample.
+
+### Agents
+
+Two agent definitions in [.github/agents](.github/agents) cover this workflow:
+[`jfr-perf-analyst`](.github/agents/jfr-perf-analyst.agent.md) reads a recording and produces a
+structured finding without touching code, and
+[`subagent-perf-fixer`](.github/agents/subagent-perf-fixer.agent.md) acts on that finding and
+proves the result with a before/after measurement plus the existing tests.
+
 ## Looking for something in particular?
 
 |Spring Boot Configuration | Class or Java property files  |
